@@ -9,6 +9,7 @@ import re
 import subprocess
 import tarfile
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import requests
@@ -148,14 +149,18 @@ def download(tag, archive):
     url = 'https://arxiv.org/e-print/' + tag
     try:
         req = requests.get(url, timeout=10)
+        req.raise_for_status()
         with open(archive, 'wb') as file:
             file.write(req.content)
             try:
                 return filetype(archive)
-            except IOError as err:
+            except (IOError, NotImplementedError) as err:
                 print(err, url)
                 return download_alternative_format(tag, archive)
         return 'latex'
+    except requests.RequestException as err:
+        print(err, url)
+        return download_alternative_format(tag, archive)
     except urllib.error.HTTPError as err:
         print(err, url)
         return download_alternative_format(tag, archive)
