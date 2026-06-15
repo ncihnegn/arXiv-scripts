@@ -60,8 +60,7 @@ sub MAIN($tag) {
            }
            $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>; # cs/0509027
            if dir(test => /\.bib$/).elems {
-               run 'bibtex', $file.IO.extension('aux'),
-                   :out($*SPEC.devnull), :err($*SPEC.devnull);
+               $proc = run 'bibtex', $file.IO.extension('aux'), :out, :err;
            }
            repeat {
                $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>;
