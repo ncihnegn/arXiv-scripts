@@ -58,8 +58,13 @@ sub MAIN($tag) {
                @args = '-interaction=nonstopmode', '\\UseRawInputEncoding',
                        '\\input', $file;
            }
+           $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>; # cs/0509027
+           if dir(test => /\.bib$/).elems {
+               run 'bibtex', $file.IO.extension('aux'),
+                   :out($*SPEC.devnull), :err($*SPEC.devnull);
+           }
            repeat {
-               $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>; # cs/0509027
+               $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>;
            } while $proc.out.comb('Rerun', 1);
            run 'open', $file.IO.extension: 'pdf';
            exit;
