@@ -50,31 +50,48 @@ sub MAIN($tag) {
         default { say "Unknown 1st extension: $_", }
     }
 
-    for dir(test => /\.tex$/) -> $file { # LaTeX
+    my @files = dir(test => /\.tex$/);
+    my SetHash $included = SetHash.new;
+    for @files -> $f {
+        for $f.lines(:enc<utf8-c8>) -> $line {
+            if $line ~~ / "\\"[input|include] [\s+|\{] \s* (<[\w\.\-]>+) / {
+                my $name = ~$0;
+                $name ~= '.tex' unless $name.ends-with('.tex');
+                $included.set($name);
+            }
+        }
+    }
+    my @candidates = @files.grep({ $_.basename !(elem) $included });
+    @candidates = @files unless @candidates;
+
+    for @candidates -> $file { # LaTeX
        if $file.comb('\\documentclass', 1, :enc<utf8-c8>) { # cs/0301032
            my $proc = run 'texliveonfly', $file, :out, :err, :merge, :enc<utf8-c8>; # 2106.04826
-           my @args = '-interaction=nonstopmode', $file;
+           my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
            if $proc.out.comb('UnicodeDecodeError', 1) { # cs/0509027
                @args = '-interaction=nonstopmode', '\\UseRawInputEncoding',
                        '\\input', $file;
            }
-           $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>; # cs/0509027
+           $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>; # cs/0509027
            if dir(test => /\.bib$/).elems {
                $proc = run 'bibtex', $file.IO.extension('aux'), :out, :err;
            }
            repeat {
-               $proc = run 'pdflatex', @args, :out, :enc<utf8-c8>;
+               $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>;
            } while $proc.out.comb('Rerun', 1);
-           run 'open', $file.IO.extension: 'pdf';
-           exit;
+           if $file.IO.extension('pdf').e {
+               run 'open', $file.IO.extension: 'pdf';
+               exit;
+           }
        };
     }
-    for dir(test => /\.tex$/) -> $file { # Plain TeX
-           my @args = '-interaction=nonstopmode', $file;
-           my $proc = run 'pdftex', @args, :out, :enc<utf8-c8>; # math/9201303
-           next if $proc.out.comb('Fatal', 1);
+    for @candidates -> $file { # Plain TeX
+           my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
+           my $proc = run 'tex-rs', @args, :out, :err, :merge, :enc<utf8-c8>; # math/9201303
+           next if $proc.exitcode != 0 || $proc.out.comb('Fatal', 1) || !$file.IO.extension('pdf').e;
            run 'open', $file.IO.extension: 'pdf';
            exit;
     }
     say 'No TeX Found'; # TODO: cs/0003064, cs/0408036
 }
+
