@@ -67,18 +67,26 @@ sub MAIN($tag) {
     for @candidates -> $file { # LaTeX
        if $file.comb('\\documentclass', 1, :enc<utf8-c8>) { # cs/0301032
            my $proc = run 'texliveonfly', $file, :out, :err, :merge, :enc<utf8-c8>; # 2106.04826
+           my $output = $proc.out.slurp;
+           $proc.exitcode;
            my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
-           if $proc.out.comb('UnicodeDecodeError', 1) { # cs/0509027
+           if $output.comb('UnicodeDecodeError', 1) { # cs/0509027
                @args = '-interaction=nonstopmode', '\\UseRawInputEncoding',
                        '\\input', $file;
            }
            $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>; # cs/0509027
+           $output = $proc.out.slurp;
+           $proc.exitcode;
            if dir(test => /\.bib$/).elems {
-               $proc = run 'bibtex', $file.IO.extension('aux'), :out, :err;
+               $proc = run 'bibtex', $file.IO.extension('aux'), :out, :err, :merge;
+               $proc.out.slurp;
+               $proc.exitcode;
            }
            repeat {
                $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>;
-           } while $proc.out.comb('Rerun', 1);
+               $output = $proc.out.slurp;
+               $proc.exitcode;
+           } while $output.comb('Rerun', 1);
            if $file.IO.extension('pdf').e {
                run 'open', $file.IO.extension: 'pdf';
                exit;
@@ -88,7 +96,9 @@ sub MAIN($tag) {
     for @candidates -> $file { # Plain TeX
            my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
            my $proc = run 'tex-rs', @args, :out, :err, :merge, :enc<utf8-c8>; # math/9201303
-           next if $proc.exitcode != 0 || $proc.out.comb('Fatal', 1) || !$file.IO.extension('pdf').e;
+           my $output = $proc.out.slurp;
+           $proc.exitcode;
+           next if $proc.exitcode != 0 || $output.comb('Fatal', 1) || !$file.IO.extension('pdf').e;
            run 'open', $file.IO.extension: 'pdf';
            exit;
     }
