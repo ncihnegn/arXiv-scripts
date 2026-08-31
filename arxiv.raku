@@ -2,31 +2,69 @@
 
 use HTTP::Tiny;
 
+sub run-captured(*@args) {
+    my $proc = run @args, :out, :err, :merge, :enc<utf8-c8>;
+    my $output = $proc.out.slurp;
+    ($proc.exitcode, $output)
+}
+
+sub extract-tar($archive) {
+    my ($exitcode, $output) = run-captured('tar', 'xf', $archive);
+    die "Failed to extract $archive\n$output" unless $exitcode == 0;
+    unlink $archive or die "Failed to remove $archive\n";
+}
+
 sub MAIN($tag) {
-    mkdir $tag;
-    chdir $tag;
+    mkdir $tag unless $tag.IO.d;
+    chdir $tag or die "Failed to enter $tag\n";
 
     # Source
     my $response = HTTP::Tiny.new.get: 'https://arxiv.org/src/' ~$tag;
     say "$response<status> $response<reason>";
     die "Failed\n" unless $response<success>;
 
-    my $filename = ($response<headers><content-disposition> ~~ /\".*\"/) .Str;
-    $filename ~~ tr/"//;
+    my $filename = $tag.IO.basename.Str;
+    my $disposition = $response<headers><content-disposition> // '';
+    if $disposition ~~ / 'filename=' \s* '"' (<-[\"]>+) '"' / {
+        $filename = ~$0;
+    } elsif $disposition ~~ / 'filename=' \s* (<-[\s;]>+) / {
+        $filename = ~$0;
+    }
+    $filename = $filename.IO.basename.Str;
+    unless $filename.IO.extension {
+        my $content-type = ($response<headers><content-type> // '').lc;
+        given $content-type {
+            when /'pdf'/ { $filename ~= '.pdf' }
+            when /'gzip' | 'x-gzip'/ { $filename ~= '.gz' }
+            when /'tar'/ { $filename ~= '.tar' }
+            default {
+                die "Could not determine the downloaded source type\n";
+            }
+        }
+    }
     $filename.IO.spurt($response<content>, :bin);
 
-    given $filename.IO.extension {
+    given $filename.IO.extension.lc {
         when 'pdf' { # 2312.10426
             run 'open', $filename;
             exit;
         }
         when 'gz' {
-            my $gzip = run 'gzip', '-Nl', $filename, :out;
-            # my $tail = run 'tail', '-n1', :in($gzip.out), :out;
-            # my $cut = run 'cut', '-w', '-f5', :in($tail.out), :out;
-            # my $original = $cut.out;
-            my $original = split(' ', $gzip.out.lines()[1], :skip-empty).[3];
-            run 'gunzip', '-Nf', $filename;
+            my ($gzip-exitcode, $gzip-output) =
+                    run-captured('gzip', '-Nl', $filename);
+            die "Failed to inspect $filename\n$gzip-output"
+                    unless $gzip-exitcode == 0;
+            my @gzip-lines = $gzip-output.lines;
+            die "Could not determine the decompressed filename for $filename\n"
+                    unless @gzip-lines.elems > 1;
+            my @gzip-fields = @gzip-lines[1].words;
+            die "Could not determine the decompressed filename for $filename\n"
+                    unless @gzip-fields.elems >= 4;
+            my $original = @gzip-fields[3];
+            my ($gunzip-exitcode, $gunzip-output) =
+                    run-captured('gunzip', '-Nf', $filename);
+            die "Failed to decompress $filename\n$gunzip-output"
+                    unless $gunzip-exitcode == 0;
             given $original.IO.extension {
                 when 'ps' { # cs/0003065
                     run 'open', $original;
@@ -37,17 +75,20 @@ sub MAIN($tag) {
                     exit;
                 }
                 when 'tar' {
-                    run 'tar', 'xf', $original;
-                    unlink $original;
+                    extract-tar($original);
                     succeed;
                 }
                 when 'tex' {
                     succeed;
                 }
-                default { say "Unknown 2nd extension: $_" }
+                default { die "Unknown decompressed extension: $_\n" }
             }
         }
-        default { say "Unknown 1st extension: $_", }
+        when 'tar' {
+            extract-tar($filename);
+            succeed;
+        }
+        default { die "Unknown source extension: $_\n" }
     }
 
     my @files = dir(test => /\.tex$/);
@@ -66,40 +107,58 @@ sub MAIN($tag) {
 
     for @candidates -> $file { # LaTeX
        if $file.comb('\\documentclass', 1, :enc<utf8-c8>) { # cs/0301032
-           my $proc = run 'texliveonfly', $file, :out, :err, :merge, :enc<utf8-c8>; # 2106.04826
-           my $output = $proc.out.slurp;
-           $proc.exitcode;
-           my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
+           my $pdf = $file.IO.extension('pdf');
+           if $pdf.e {
+               unlink $pdf or die "Failed to remove stale $pdf\n";
+           }
+           my $texliveonfly = run-captured('texliveonfly', $file); # 2106.04826
+           my $output = $texliveonfly[1];
+           my @args = '-output-format=pdf', '-halt-on-error',
+                      '-interaction=nonstopmode', $file;
            if $output.comb('UnicodeDecodeError', 1) { # cs/0509027
-               @args = '-interaction=nonstopmode', '\\UseRawInputEncoding',
+               @args = '-output-format=pdf', '-halt-on-error',
+                       '-interaction=nonstopmode', '\\UseRawInputEncoding',
                        '\\input', $file;
            }
-           $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>; # cs/0509027
-           $output = $proc.out.slurp;
-           $proc.exitcode;
-           if dir(test => /\.bib$/).elems {
-               $proc = run 'bibtex', $file.IO.extension('aux'), :out, :err, :merge;
-               $proc.out.slurp;
-               $proc.exitcode;
+           my ($latex-exitcode, $latex-output) =
+                   run-captured('latex-rs', |@args); # cs/0509027
+           my $compile-ok = $latex-exitcode == 0 &&
+                            !$latex-output.comb('Fatal', 1);
+           my $bibtex-ran = False;
+           my $aux = $file.IO.extension('aux');
+           if $compile-ok && $aux.e && dir(test => /\.bib$/).elems {
+               my $bibtex = run-captured('bibtex', $aux);
+               $bibtex-ran = $bibtex[0] == 0;
+               $compile-ok = False unless $bibtex-ran;
            }
-           repeat {
-               $proc = run 'latex-rs', @args, :out, :enc<utf8-c8>;
-               $output = $proc.out.slurp;
-               $proc.exitcode;
-           } while $output.comb('Rerun', 1);
-           if $file.IO.extension('pdf').e {
-               run 'open', $file.IO.extension: 'pdf';
+           my $needs-rerun = $bibtex-ran ||
+                             $latex-output.comb('Rerun', 1);
+           my $passes = 1;
+           while $compile-ok && $passes < 3 && $needs-rerun {
+               ($latex-exitcode, $latex-output) =
+                       run-captured('latex-rs', |@args);
+               $compile-ok = $latex-exitcode == 0 &&
+                             !$latex-output.comb('Fatal', 1);
+               $passes++;
+               $needs-rerun = $latex-output.comb('Rerun', 1);
+           }
+           if $compile-ok && $pdf.e {
+               run 'open', $pdf;
                exit;
            }
        };
     }
     for @candidates -> $file { # Plain TeX
-           my @args = '-output-format=pdf', '-interaction=nonstopmode', $file;
-           my $proc = run 'tex-rs', @args, :out, :err, :merge, :enc<utf8-c8>; # math/9201303
-           my $output = $proc.out.slurp;
-           $proc.exitcode;
-           next if $proc.exitcode != 0 || $output.comb('Fatal', 1) || !$file.IO.extension('pdf').e;
-           run 'open', $file.IO.extension: 'pdf';
+           my $pdf = $file.IO.extension('pdf');
+           if $pdf.e {
+               unlink $pdf or die "Failed to remove stale $pdf\n";
+           }
+           my @args = '-output-format=pdf', '-halt-on-error',
+                      '-interaction=nonstopmode', $file;
+           my ($exitcode, $output) =
+                   run-captured('tex-rs', |@args); # math/9201303
+           next if $exitcode != 0 || $output.comb('Fatal', 1) || !$pdf.e;
+           run 'open', $pdf;
            exit;
     }
     say 'No TeX Found'; # TODO: cs/0003064, cs/0408036
