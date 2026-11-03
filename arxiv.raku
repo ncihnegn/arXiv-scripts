@@ -111,7 +111,7 @@ sub MAIN($tag) {
            if $pdf.e {
                unlink $pdf or die "Failed to remove stale $pdf\n";
            }
-           my $texliveonfly = run-captured('texliveonfly', $file); # 2106.04826
+           my $texliveonfly = run-captured('texliveonfly', '-c', 'latex-rs', $file); # 2106.04826
            my $output = $texliveonfly[1];
            my @args = '-output-format=pdf', '-halt-on-error',
                       '-interaction=nonstopmode', $file;
@@ -124,14 +124,19 @@ sub MAIN($tag) {
                    run-captured('latex-rs', |@args); # cs/0509027
            my $compile-ok = $latex-exitcode == 0 &&
                             !$latex-output.comb('Fatal', 1);
-           my $bibtex-ran = False;
+           my $bib-ran = False;
+           my $bcf = $file.IO.extension('bcf');
            my $aux = $file.IO.extension('aux');
-           if $compile-ok && $aux.e && dir(test => /\.bib$/).elems {
+           if $compile-ok && $bcf.e {
+               my $biber = run-captured('biber', $bcf);
+               $bib-ran = $biber[0] == 0;
+               $compile-ok = False unless $bib-ran;
+           } elsif $compile-ok && $aux.e && dir(test => /\.bib$/).elems {
                my $bibtex = run-captured('bibtex', $aux);
-               $bibtex-ran = $bibtex[0] == 0;
-               $compile-ok = False unless $bibtex-ran;
+               $bib-ran = $bibtex[0] == 0;
+               $compile-ok = False unless $bib-ran;
            }
-           my $needs-rerun = $bibtex-ran ||
+           my $needs-rerun = $bib-ran ||
                              $latex-output.comb('Rerun', 1);
            my $passes = 1;
            while $compile-ok && $passes < 3 && $needs-rerun {
