@@ -1,6 +1,6 @@
 #!/usr/bin/env raku
 
-use HTTP::Tiny;
+use HTTP::UserAgent;
 
 sub run-captured(*@args) {
     my $proc = run @args, :out, :err, :merge, :enc<utf8-c8>;
@@ -19,12 +19,12 @@ sub MAIN($tag) {
     chdir $tag or die "Failed to enter $tag\n";
 
     # Source
-    my $response = HTTP::Tiny.new.get: 'https://arxiv.org/src/' ~$tag;
-    say "$response<status> $response<reason>";
-    die "Failed\n" unless $response<success>;
+    my $response = HTTP::UserAgent.new.get('https://arxiv.org/src/' ~ $tag, :bin);
+    say $response.status-line;
+    die "Failed\n" unless $response.is-success;
 
     my $filename = $tag.IO.basename.Str;
-    my $disposition = $response<headers><content-disposition> // '';
+    my $disposition = ~($response.field('Content-Disposition') // '');
     if $disposition ~~ / 'filename=' \s* '"' (<-[\"]>+) '"' / {
         $filename = ~$0;
     } elsif $disposition ~~ / 'filename=' \s* (<-[\s;]>+) / {
@@ -32,7 +32,7 @@ sub MAIN($tag) {
     }
     $filename = $filename.IO.basename.Str;
     unless $filename.IO.extension {
-        my $content-type = ($response<headers><content-type> // '').lc;
+        my $content-type = $response.content-type.lc;
         given $content-type {
             when /'pdf'/ { $filename ~= '.pdf' }
             when /'gzip' | 'x-gzip'/ { $filename ~= '.gz' }
@@ -42,7 +42,12 @@ sub MAIN($tag) {
             }
         }
     }
-    $filename.IO.spurt($response<content>, :bin);
+    my $content = $response.content // Blob.new;
+    if $content ~~ Blob {
+        $filename.IO.spurt($content, :bin);
+    } else {
+        $filename.IO.spurt($content);
+    }
 
     given $filename.IO.extension.lc {
         when 'pdf' { # 2312.10426
